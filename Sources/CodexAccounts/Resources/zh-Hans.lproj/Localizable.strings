@@ -96,3 +96,22 @@
 "activity.demoOpened" = "已打开（演示）";
 "activity.closed" = "已关闭";
 "activity.unexpectedExit" = "意外退出";
+
+"storage.title" = "账号空间";
+"storage.manage" = "管理…";
+"storage.refresh" = "刷新";
+"storage.scanning" = "正在统计空间…";
+"storage.empty" = "还没有本地账号目录";
+"storage.unknown" = "无法读取";
+"storage.unlisted" = "未列出的账号空间";
+"storage.protected" = "受保护";
+"storage.updates" = "辅助程序更新目录 (.refresh-*) · %d 份 · %@";
+"storage.reveal" = "在访达中显示";
+"storage.trash" = "移入废纸篓";
+"storage.confirm" = "将整个账号目录移入废纸篓？";
+"storage.warning" = "%@（%@）\n该目录包含本地聊天记录、登录信息和设置。请先在访达中核对目录。";
+"storage.note" = "大小为估算值，APFS 副本可能共享磁盘空间。多份辅助程序更新目录会标记提醒，应用不会自动清理。";
+"storage.changed" = "未能移入废纸篓。请确认账号已从列表移除、目录没有变化且未被使用，然后刷新。";
+
+"helper.growth" = "检测到新增的 Computer Use 更新目录，点此在设置中检查存储空间。";
+"error.app.profile" = "无法确认新窗口对应的账号目录，请先检查桌面应用再重试。";

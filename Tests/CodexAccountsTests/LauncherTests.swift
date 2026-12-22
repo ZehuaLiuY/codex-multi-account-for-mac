@@ -1,5 +1,32 @@
+import AppKit
 import XCTest
 @testable import CodexAccounts
+
+/// Tests only. Executes a temporary script to observe the arguments of a
+/// workspace launch without registering a mock com.openai.codex with macOS.
+@MainActor
+final class FixtureRunner {
+    var children = [Process]()
+
+    func open(_ url: URL, _ configuration: NSWorkspace.OpenConfiguration) async throws -> ProcessIdentity {
+        XCTAssertTrue(configuration.createsNewApplicationInstance)
+        XCTAssertFalse(configuration.allowsRunningApplicationSubstitution)
+        XCTAssertTrue(configuration.activates)
+        XCTAssertEqual(Set(configuration.environment.keys), ["CODEX_HOME", "CODEX_ELECTRON_USER_DATA_PATH"])
+        let process = Process()
+        process.executableURL = url.appendingPathComponent("Contents/MacOS/Fixture")
+        process.environment = configuration.environment
+        process.arguments = configuration.arguments
+        try process.run()
+        children.append(process)
+        return try XCTUnwrap(ProcessIdentity.capture(pid: process.processIdentifier))
+    }
+
+    func stop() {
+        for child in children where child.isRunning { child.terminate() }
+        for child in children { child.waitUntilExit() }
+    }
+}
 
 final class LauncherTests: XCTestCase {
     @MainActor
@@ -25,16 +52,13 @@ final class LauncherTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
         let app = try DesktopApp(url: bundleURL)
         let paths = ManagedPaths(root: root.appendingPathComponent("managed"))
-        let launcher = AppLauncher()
+        let fixture = FixtureRunner()
+        defer { fixture.stop() }
+        let launcher = AppLauncher(opener: fixture.open)
         let first = Account(name: "个人"), second = Account(name: "工作")
-        let exited = expectation(description: "Both isolated child processes exit")
-        exited.expectedFulfillmentCount = 2
-        for account in [first, second] {
-            try launcher.launch(account: account, app: app, paths: paths) { status in
-                XCTAssertEqual(status, 0)
-                exited.fulfill()
-            }
-        }
+        async let one: Void = launcher.launch(account: first, app: app, paths: paths)
+        async let two: Void = launcher.launch(account: second, app: app, paths: paths)
+        _ = try await (one, two)
         XCTAssertTrue(launcher.isRunning(first.id))
         XCTAssertTrue(launcher.isRunning(second.id))
         XCTAssertEqual(launcher.currentSessions.count, 2)
@@ -43,9 +67,13 @@ final class LauncherTests: XCTestCase {
         restored.restore(launcher.currentSessions)
         XCTAssertTrue(restored.isRunning(first.id))
         XCTAssertTrue(restored.isRunning(second.id))
-        try launcher.launch(account: first, app: app, paths: paths) { _ in XCTFail("A duplicate window was launched") }
+        try await launcher.launch(account: first, app: app, paths: paths)
         XCTAssertEqual(launcher.currentSessions.count, 2)
-        await fulfillment(of: [exited], timeout: 5)
+        XCTAssertEqual(fixture.children.count, 2)
+        for _ in 0..<100 where fixture.children.contains(where: { $0.isRunning }) {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertFalse(fixture.children.contains(where: { $0.isRunning }))
         for account in [first, second] {
             let observed = try String(contentsOf: paths.codexHome(account.id).appendingPathComponent("launch-observed.txt"))
                 .split(separator: "\n").map(String.init)

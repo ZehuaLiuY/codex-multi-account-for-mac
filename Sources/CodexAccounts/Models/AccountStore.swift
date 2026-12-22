@@ -27,12 +27,15 @@ final class AccountStore: ObservableObject {
     let isDemo: Bool
     let paths: ManagedPaths
     private let repository: AccountRepository
-    private let launcher = AppLauncher()
+    private let launcher: AppLauncher
+    @Published private(set) var refreshWarnings = Set<UUID>()
+    private var refreshChecks: [UUID: Task<Void, Never>] = [:]
     private var customAppPath: String?
     private var toastTask: Task<Void, Never>?
     private var monitorTask: Task<Void, Never>?
 
-    init(isDemo: Bool = false, paths: ManagedPaths = .applicationSupport) {
+    init(isDemo: Bool = false, paths: ManagedPaths = .applicationSupport, launcher: AppLauncher? = nil) {
+        self.launcher = launcher ?? AppLauncher()
         self.isDemo = isDemo
         self.paths = paths
         repository = AccountRepository(paths: paths)
@@ -47,8 +50,10 @@ final class AccountStore: ObservableObject {
                 accounts = state.accounts
                 activities = state.activities
                 customAppPath = state.customAppPath
-                launcher.restore(state.sessions)
-                runningIDs = Set(launcher.currentSessions.map(\.accountID))
+                // Old state is useful for protecting files, but never activate a
+                // window solely because a saved PID and launch time still match.
+                self.launcher.restore(RunningProfiles.discover(paths: paths).sessions)
+                runningIDs = Set(self.launcher.currentSessions.map(\.accountID))
             } catch {
                 storageReadOnly = true
                 errorMessage = L10n.format("error.storage.load", error.localizedDescription)
@@ -66,7 +71,11 @@ final class AccountStore: ObservableObject {
         }
     }
 
-    deinit { monitorTask?.cancel(); toastTask?.cancel() }
+    deinit {
+        monitorTask?.cancel()
+        toastTask?.cancel()
+        for task in refreshChecks.values { task.cancel() }
+    }
 
     var visibleAccounts: [Account] {
         accounts.filter {
@@ -97,7 +106,15 @@ final class AccountStore: ObservableObject {
             let oldAccounts = accounts
             let oldActivities = activities
             let existing = accounts.firstIndex(where: { $0.id == validated.id })
-            if let existing { accounts[existing] = validated } else { accounts.append(validated) }
+            if let existing {
+                var edit = validated
+                // A launch may have completed while the editor was open.
+                edit.lastOpenedAt = accounts[existing].lastOpenedAt
+                if edit == accounts[existing] { showEditor = false; return true }
+                accounts[existing] = edit
+            } else {
+                accounts.append(validated)
+            }
             record(validated.name, existing == nil ? .added : .updated, symbol: existing == nil ? "plus" : "pencil")
             do { try persist() } catch {
                 accounts = oldAccounts
@@ -111,7 +128,7 @@ final class AccountStore: ObservableObject {
                 search = ""
                 // The account is already saved. A launch failure should leave it
                 // available to retry instead of asking the user to add it again.
-                if !open(validated) {
+                if !open(validated, newAccount: true) {
                     errorMessage = L10n.format("error.account.login", validated.name,
                                                errorMessage ?? LaunchError.exitedEarly.localizedDescription)
                     notify(L10n.string("toast.added"))
@@ -130,6 +147,7 @@ final class AccountStore: ObservableObject {
     }
 
     func remove(_ account: Account) {
+        guard !launchingIDs.contains(account.id), accounts.contains(where: { $0.id == account.id }) else { return }
         let oldAccounts = accounts
         let oldActivities = activities
         accounts.removeAll { $0.id == account.id }
@@ -139,39 +157,78 @@ final class AccountStore: ObservableObject {
     }
 
     @discardableResult
-    func open(_ account: Account) -> Bool {
+    func open(_ account: Account, newAccount: Bool = false) -> Bool {
+        let id = account.id
+        guard !storageReadOnly, accounts.contains(where: { $0.id == id }) else { return false }
         if isDemo {
-            runningIDs.insert(account.id)
+            runningIDs.insert(id)
             record(account.name, .demoOpened)
             notify(L10n.format("toast.demo.opened", account.name))
             return true
         }
-        if launcher.isRunning(account.id) { launcher.activate(account.id); return true }
-        guard !launchingIDs.contains(account.id) else { return true }
+        guard !launchingIDs.contains(id) else { return true }
+        if !launcher.isRunning(id) {
+            // A client update may have relaunched a window with a new PID.
+            launcher.restore(RunningProfiles.discover(paths: paths).sessions.filter { $0.accountID == id })
+        }
+        if launcher.isRunning(id) {
+            runningIDs.insert(id)
+            launcher.activate(id)
+            return true
+        }
         refreshApp()
         guard let app = desktopApp else { errorMessage = LaunchError.missingApp.localizedDescription; return false }
-        launchingIDs.insert(account.id)
-        do {
-            try launcher.launch(account: account, app: app, paths: paths) { [weak self] status in
-                guard let self else { return }
-                self.runningIDs.remove(account.id)
-                self.launchingIDs.remove(account.id)
-                self.record(account.name, status == 0 ? .closed : .unexpectedExit, symbol: "xmark")
+        launchingIDs.insert(id)
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.launchingIDs.remove(id) }
+            let before = ProfileStorage.refreshCount(paths: self.paths, id: id)
+            do {
+                try await self.launcher.launch(account: account, app: app, paths: self.paths)
+                self.runningIDs.insert(id)
+                if let index = self.accounts.firstIndex(where: { $0.id == id }) {
+                    self.accounts[index].lastOpenedAt = Date()
+                }
+                let name = self.accounts.first { $0.id == id }?.name ?? account.name
+                self.record(name, .opened)
                 self.persistReportingError()
-                if status != 0 { self.errorMessage = L10n.format("error.app.exit", account.name) }
+                self.notify(L10n.format("toast.opened", name))
+                if let before { self.checkRefreshAfterLaunch(id: id, baseline: before) }
+            } catch {
+                self.errorMessage = newAccount
+                    ? L10n.format("error.account.login", account.name, error.localizedDescription)
+                    : error.localizedDescription
             }
-            launchingIDs.remove(account.id)
-            runningIDs.insert(account.id)
-            if let index = accounts.firstIndex(where: { $0.id == account.id }) { accounts[index].lastOpenedAt = Date() }
-            record(account.name, .opened)
-            persistReportingError()
-            notify(L10n.format("toast.opened", account.name))
-            return true
-        } catch {
-            launchingIDs.remove(account.id)
-            errorMessage = error.localizedDescription
-            return false
         }
+        return true
+    }
+
+    // Count directory names only. Do not touch helper bundles or their rollback copies.
+    private func checkRefreshAfterLaunch(id: UUID, baseline: Int) {
+        refreshChecks[id]?.cancel()
+        refreshWarnings.remove(id)
+        refreshChecks[id] = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(25))
+                guard let self, self.launcher.isRunning(id),
+                      let first = ProfileStorage.refreshCount(paths: self.paths, id: id), first > baseline else { return }
+                try await Task.sleep(for: .seconds(10))
+                guard self.launcher.isRunning(id),
+                      let second = ProfileStorage.refreshCount(paths: self.paths, id: id), second > baseline else { return }
+                self.refreshWarnings.insert(id)
+            } catch { return }
+        }
+    }
+
+    func canRetireProfile(_ id: UUID) -> Bool {
+        guard !isDemo, !storageReadOnly, !runningIDs.contains(id), !launchingIDs.contains(id),
+              !accounts.contains(where: { $0.id == id }), !launcher.isRunning(id),
+              FileManager.default.fileExists(atPath: paths.stateFile.path),
+              let saved = try? repository.load(),
+              !saved.accounts.contains(where: { $0.id == id }),
+              !saved.sessions.contains(where: { $0.accountID == id && $0.process.isCurrent }) else { return false }
+        let found = RunningProfiles.discover(paths: paths)
+        return found.complete && !found.sessions.contains { $0.accountID == id }
     }
 
     func refreshApp() { desktopApp = DesktopApp.detect(customPath: customAppPath) }
@@ -219,10 +276,18 @@ final class AccountStore: ObservableObject {
                                         sessions: launcher.currentSessions))
     }
 
-    private func reconcileWindows() {
-        let current = Set(launcher.currentSessions.map(\.accountID))
+    // One exit path for both newly launched and restored processes. Launch
+    // Services doesn't expose a child exit code. Never record an exit twice.
+    func reconcileWindows() {
+        var current = Set(launcher.currentSessions.map(\.accountID))
+        if !runningIDs.isSubset(of: current) {
+            launcher.restore(RunningProfiles.discover(paths: paths).sessions)
+            current = Set(launcher.currentSessions.map(\.accountID))
+        }
         guard current != runningIDs else { return }
         for id in runningIDs.subtracting(current) {
+            refreshChecks.removeValue(forKey: id)?.cancel()
+            refreshWarnings.remove(id)
             if let account = accounts.first(where: { $0.id == id }) {
                 record(account.name, .closed, symbol: "xmark")
             }

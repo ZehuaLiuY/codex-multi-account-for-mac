@@ -140,6 +140,12 @@ struct AccountRow: View {
                     Text(account.note).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
+            if store.refreshWarnings.contains(account.id) {
+                Button { store.showSettings = true } label: {
+                    Image(systemName: "externaldrive.badge.exclamationmark").foregroundStyle(.orange)
+                }.buttonStyle(.plain).help(L10n.string("helper.growth"))
+                    .accessibilityLabel(L10n.string("helper.growth"))
+            }
             HStack(spacing: 5) {
                 Circle().fill(isRunning ? Color.green : Color.secondary.opacity(0.4)).frame(width: 5, height: 5)
                 Text(L10n.string(isRunning ? "running" : "stopped")).font(.system(size: 11))
@@ -156,7 +162,7 @@ struct AccountRow: View {
                 Button(L10n.string(account.isFavorite ? "favorite.remove" : "favorite.add"), systemImage: "star") { store.toggleFavorite(account) }
                 Button(L10n.string("data.open"), systemImage: "folder") { store.revealData(for: account) }
                 Divider()
-                Button(L10n.string("remove"), systemImage: "minus.circle", role: .destructive) { store.accountToRemove = account }
+                Button(L10n.string("remove"), systemImage: "minus.circle", role: .destructive) { store.accountToRemove = account }.disabled(isLaunching)
             } label: {
                 Image(systemName: "ellipsis").frame(width: 18, height: 24)
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()

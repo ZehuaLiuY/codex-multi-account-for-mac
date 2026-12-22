@@ -19,12 +19,9 @@ final class AccountStoreTests: XCTestCase {
     func testAddingAccountLaunchesItsOwnProfileAndPersistsWindow() async throws {
         let app = try makeFixture()
         try repository.save(StoredState(customAppPath: app.path))
-        let store = AccountStore(paths: repository.paths)
-        defer {
-            for session in (try? repository.load())?.sessions ?? [] where session.process.isCurrent {
-                kill(session.process.pid, SIGTERM)
-            }
-        }
+        let fixture = FixtureRunner()
+        defer { fixture.stop() }
+        let store = AccountStore(paths: repository.paths, launcher: AppLauncher(opener: fixture.open))
         store.showEditor = true
         store.page = .activity
         store.filter = .running
@@ -37,6 +34,12 @@ final class AccountStoreTests: XCTestCase {
         XCTAssertEqual(store.filter, .all)
         XCTAssertTrue(store.search.isEmpty)
         XCTAssertEqual(store.visibleAccounts.map(\.id), [account.id])
+        XCTAssertTrue(store.launchingIDs.contains(account.id))
+        XCTAssertTrue(store.open(account))
+        for _ in 0..<100 where !store.launchingIDs.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(fixture.children.count, 1)
         XCTAssertEqual(store.runningIDs, [account.id])
         XCTAssertTrue(store.launchingIDs.isEmpty)
         XCTAssertNil(store.errorMessage)
@@ -59,6 +62,49 @@ final class AccountStoreTests: XCTestCase {
         XCTAssertEqual(environment, [repository.paths.codexHome(account.id).path,
                                      repository.paths.userData(account.id).path,
                                      "--user-data-dir=" + repository.paths.userData(account.id).path])
+        let saved = try Data(contentsOf: repository.paths.stateFile)
+        XCTAssertTrue(store.open(account))
+        store.reconcileWindows()
+        XCTAssertEqual(try Data(contentsOf: repository.paths.stateFile), saved)
+        XCTAssertEqual(fixture.children.count, 1)
+        fixture.stop()
+        store.reconcileWindows()
+        store.reconcileWindows()
+        XCTAssertTrue(store.runningIDs.isEmpty)
+        let closed = try repository.load()
+        XCTAssertEqual(closed.activities.filter { $0.message == ActivityAction.closed.rawValue }.count, 1)
+        XCTAssertTrue(closed.sessions.isEmpty)
+    }
+
+    @MainActor
+    func testAsynchronousLaunchFailureKeepsAccountAndProfile() async throws {
+        let app = try makeFixture()
+        try repository.save(StoredState(customAppPath: app.path))
+        let launcher = AppLauncher(opener: { _, _ in throw LaunchError.exitedEarly })
+        let store = AccountStore(paths: repository.paths, launcher: launcher)
+        let account = Account(name: "Retry")
+        XCTAssertTrue(store.save(account))
+        store.remove(account)
+        for _ in 0..<100 where !store.launchingIDs.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(store.runningIDs.isEmpty)
+        XCTAssertTrue(store.launchingIDs.isEmpty)
+        XCTAssertNotNil(store.errorMessage)
+        let state = try repository.load()
+        XCTAssertEqual(state.accounts, [account])
+        XCTAssertTrue(state.sessions.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: repository.paths.codexHome(account.id).path))
+        XCTAssertFalse(store.canRetireProfile(account.id))
+    }
+
+    @MainActor
+    func testNoOpEditDoesNotWriteOrAppendActivity() throws {
+        let account = Account(name: "Existing account")
+        try repository.save(StoredState(accounts: [account]))
+        let store = AccountStore(paths: repository.paths)
+        let before = try Data(contentsOf: repository.paths.stateFile)
+        XCTAssertTrue(store.save(account))
+        XCTAssertEqual(try Data(contentsOf: repository.paths.stateFile), before)
+        XCTAssertTrue(store.activities.isEmpty)
     }
 
     @MainActor
@@ -121,6 +167,33 @@ final class AccountStoreTests: XCTestCase {
         XCTAssertTrue(store.runningIDs.isEmpty)
         XCTAssertTrue(store.launchingIDs.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: repository.paths.profile(account.id).path))
+    }
+
+    @MainActor
+    func testAnUnrelatedLivePIDCannotRecoverAWindowOrAllowRetirement() throws {
+        let other = Account(name: "Removed account")
+        let unrelated = try XCTUnwrap(ProcessIdentity.capture(pid: getpid()))
+        let stale = WindowSession(accountID: other.id, process: unrelated)
+        try repository.save(StoredState(sessions: [stale]))
+        let store = AccountStore(paths: repository.paths)
+        XCTAssertTrue(store.runningIDs.isEmpty)
+        XCTAssertFalse(store.canRetireProfile(other.id))
+    }
+
+    @MainActor
+    func testRemovingAnAccountRetainsHistoryAndCredentialFiles() throws {
+        let account = Account(name: "Old profile")
+        try repository.paths.prepare(account.id)
+        try repository.save(StoredState(accounts: [account]))
+        let store = AccountStore(paths: repository.paths)
+        let home = repository.paths.codexHome(account.id)
+        let files = ["auth.json", "sessions/example.jsonl"].map { home.appendingPathComponent($0) }
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("sessions"), withIntermediateDirectories: false)
+        for file in files { try Data("test data".utf8).write(to: file) }
+        store.remove(account)
+        XCTAssertTrue(try repository.load().accounts.isEmpty)
+        for file in files { XCTAssertEqual(try Data(contentsOf: file), Data("test data".utf8)) }
+        XCTAssertFalse(store.open(account))
     }
 
     private func makeFixture() throws -> URL {

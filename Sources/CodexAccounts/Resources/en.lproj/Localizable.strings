@@ -96,3 +96,22 @@
 "activity.demoOpened" = "Opened in Demo mode";
 "activity.closed" = "Closed";
 "activity.unexpectedExit" = "Quit unexpectedly";
+
+"storage.title" = "Account Storage";
+"storage.manage" = "Manage…";
+"storage.refresh" = "Refresh";
+"storage.scanning" = "Calculating sizes…";
+"storage.empty" = "No local account folders";
+"storage.unknown" = "Unavailable";
+"storage.unlisted" = "Unlisted account folder";
+"storage.protected" = "Protected";
+"storage.updates" = "Helper update folders (.refresh-*) · %d · %@";
+"storage.reveal" = "Show in Finder";
+"storage.trash" = "Move to Trash";
+"storage.confirm" = "Move the entire account folder to the Trash?";
+"storage.warning" = "%@ (%@)\nThis includes local chats, sign-in data, and settings. Check the folder in Finder before continuing.";
+"storage.note" = "Sizes are estimates. APFS may share space between copies. Multiple helper update folders are flagged for review and never cleaned automatically.";
+"storage.changed" = "Couldn’t move this folder to the Trash. Check that it’s unchanged, no longer listed, and not in use, then refresh.";
+
+"helper.growth" = "New Computer Use update files remain. Review storage in Settings.";
+"error.app.profile" = "Could not verify the new window’s account folder. Check the desktop app before trying again.";

@@ -52,9 +52,9 @@ open "dist/Codex Accounts.app"
 ```text
 dist/
 ├── Codex Accounts.app
-├── Codex-Accounts-0.2.0-macOS-universal.dmg
-├── Codex-Accounts-0.2.0-macOS-universal.zip
-└── Codex-Accounts-0.2.0-macOS-universal.sha256
+├── Codex-Accounts-0.2.1-macOS-universal.dmg
+├── Codex-Accounts-0.2.1-macOS-universal.zip
+└── Codex-Accounts-0.2.1-macOS-universal.sha256
 ```
 
 只为指定架构打包，或只构建 Universal App：
@@ -65,19 +65,21 @@ dist/
 ./scripts/build.sh --universal
 ```
 
-校验下载文件时，把 `.sha256` 与对应的 ZIP、DMG 放在同一目录，再运行 `shasum -a 256 -c Codex-Accounts-0.2.0-macOS-universal.sha256`。
+校验下载文件时，把 `.sha256` 与对应的 ZIP、DMG 放在同一目录，再运行 `shasum -a 256 -c Codex-Accounts-0.2.1-macOS-universal.sha256`。
 
 
 ## 本地数据
 
 每个账号使用独立的 `CODEX_HOME` 和桌面应用数据目录。名称、活动和账号空间保存在 `~/Library/Application Support/Codex Accounts/`。管理器不读取、复制或展示登录令牌；登录由官方应用完成。安装包只包含管理器 App，不包含本机账号数据或官方 ChatGPT 应用。
 
-从列表移除账号会保留本地目录，已打开的独立窗口继续运行。退出管理器也不会关闭账号窗口。
+从列表移除账号会保留本地目录，已打开的独立窗口继续运行。退出管理器也不会关闭账号窗口。更新管理器时保留原账号，不需要移除或重新添加。已有窗口继续沿用原启动方式，下次正常退出并重新打开该客户端时才会使用新的系统启动方式。
+
+在“设置 → 账号空间 → 管理…”可查看各目录的估算大小和 Computer Use 更新目录数量。每次新启动后若持续检测到新增更新目录，账号行会显示提示。只有未列出、未在用且能完成检查的账号目录才允许在确认后整体移入废纸篓，其中可能包含登录状态和聊天记录。管理器不会主动清理任何账号或辅助程序。
 
 ```sh
 ./scripts/test.sh
 ```
 
-27 项测试覆盖添加后自动启动、启动失败保留账号、保存失败不启动、编辑行为、目录与环境隔离、持久化、窗口恢复和双语文案。启动测试使用本地测试应用。
+默认测试通过临时目录和模拟客户端验证启动、目录隔离、窗口恢复、账号空间管理和双语界面。在安装了 ChatGPT.app 的 Mac 图形会话中，可运行 `CODEX_ACCOUNTS_DESKTOP_TEST=1 ./scripts/test.sh` 额外检查真实客户端的双实例、窗口复用、组件更新、二次冷启动和文件占用。测试会打开两个临时登录窗口并退出测试实例。无需输入凭据。
 
 桌面数据目录的隔离参数包含官方应用的内部接口，官方应用更新后可能需要验证兼容性。

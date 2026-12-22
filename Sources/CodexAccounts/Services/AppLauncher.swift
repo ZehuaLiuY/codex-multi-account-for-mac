@@ -36,92 +36,102 @@ struct DesktopApp: Equatable {
 }
 
 struct LaunchPlan {
-    let executable: URL
     let arguments: [String]
     let environment: [String: String]
 
-    init(executable: URL, accountID: UUID, paths: ManagedPaths, inheritedEnvironment: [String: String]) {
-        self.executable = executable
-        arguments = ["--user-data-dir=" + paths.userData(accountID).path]
-        // Carry ordinary OS variables, but do not leak the current Codex session,
-        // credentials, IPC endpoints, or Electron/Node injection variables.
-        environment = inheritedEnvironment.filter { key, _ in
-            !key.hasPrefix("CODEX_") && !key.hasPrefix("OPENAI_")
-                && !key.hasPrefix("ELECTRON_") && !key.hasPrefix("NODE_")
-        }.merging([
+    init(accountID: UUID, paths: ManagedPaths) {
+        let userData = paths.userData(accountID).path
+        arguments = ["--user-data-dir=" + userData]
+        // Launch Services supplies the normal login environment. Never forward the
+        // manager's credentials, IPC endpoints or other account-specific variables.
+        environment = [
             "CODEX_HOME": paths.codexHome(accountID).path,
-            "CODEX_ELECTRON_USER_DATA_PATH": paths.userData(accountID).path
-        ], uniquingKeysWith: { _, new in new })
+            "CODEX_ELECTRON_USER_DATA_PATH": userData
+        ]
+    }
+
+    @MainActor
+    var configuration: NSWorkspace.OpenConfiguration {
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        config.allowsRunningApplicationSubstitution = false
+        config.activates = true
+        config.arguments = arguments
+        config.environment = environment
+        return config
     }
 }
 
 @MainActor
 final class AppLauncher {
-    private var processes: [UUID: Process] = [:]
+    typealias Opener = @MainActor (URL, NSWorkspace.OpenConfiguration) async throws -> ProcessIdentity
+    private let opener: Opener?
     private var sessions: [UUID: WindowSession] = [:]
+    private var opening = Set<UUID>()
 
-    var currentSessions: [WindowSession] { sessions.values.filter { $0.process.isCurrent } }
+    init(opener: Opener? = nil) {
+        self.opener = opener
+    }
+
+    // Let Launch Services start a standalone GUI application. Spawning the inner
+    // executable directly makes the manager responsible for the client's helpers.
+    static func openApplication(_ url: URL, _ configuration: NSWorkspace.OpenConfiguration) async throws -> ProcessIdentity {
+        let app = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+        guard !app.isTerminated, app.bundleIdentifier == "com.openai.codex",
+              let identity = ProcessIdentity.capture(pid: app.processIdentifier) else {
+            throw LaunchError.exitedEarly
+        }
+        return identity
+    }
+
+    var currentSessions: [WindowSession] {
+        sessions.values.filter { $0.process.isCurrent }.sorted { $0.accountID.uuidString < $1.accountID.uuidString }
+    }
 
     func restore(_ saved: [WindowSession]) {
-        for session in saved where session.process.isCurrent { sessions[session.accountID] = session }
+        for session in saved where session.process.isCurrent && !opening.contains(session.accountID) {
+            sessions[session.accountID] = session
+        }
     }
 
     func isRunning(_ id: UUID) -> Bool { sessions[id]?.process.isCurrent == true }
 
     func activate(_ id: UUID) {
-        guard let session = sessions[id], session.process.isCurrent else { return }
-        NSRunningApplication(processIdentifier: session.process.pid)?.activate(options: [.activateAllWindows])
+        guard let session = sessions[id], session.process.isCurrent,
+              let app = NSRunningApplication(processIdentifier: session.process.pid),
+              app.bundleIdentifier == "com.openai.codex" else { return }
+        app.activate(options: [.activateAllWindows])
     }
 
-    func launch(account: Account, app: DesktopApp, paths: ManagedPaths,
-                onExit: @escaping @MainActor (Int32) -> Void) throws {
-        if isRunning(account.id) { activate(account.id); return }
-        try paths.prepare(account.id)
-        let plan = LaunchPlan(executable: app.executable, accountID: account.id, paths: paths,
-                              inheritedEnvironment: ProcessInfo.processInfo.environment)
-        let process = Process()
-        process.executableURL = plan.executable
-        process.arguments = plan.arguments
-        process.environment = plan.environment
-        process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-        // Never include child output in UI or logs; it may contain credentials.
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        process.terminationHandler = { [weak self] process in
-            let status = process.terminationStatus
-            let pid = process.processIdentifier
-            Task { @MainActor in
-                // A delayed exit callback must not remove a newly opened window.
-                guard self?.sessions[account.id]?.process.pid == pid else { return }
-                self?.sessions.removeValue(forKey: account.id)
-                self?.processes.removeValue(forKey: account.id)
-                onExit(status)
+    func launch(account: Account, app: DesktopApp, paths: ManagedPaths) async throws {
+        let id = account.id
+        if isRunning(id) { activate(id); return }
+        guard opening.insert(id).inserted else { return }
+        defer { opening.remove(id) }
+        try paths.prepare(id)
+        let plan = LaunchPlan(accountID: id, paths: paths)
+        let identity: ProcessIdentity
+        if let opener {
+            identity = try await opener(app.url, plan.configuration)
+        } else {
+            identity = try await Self.openApplication(app.url, plan.configuration)
+            guard RunningProfiles.inspect(pid: identity.pid, paths: paths) == .profile(id) else {
+                // Do not associate an unrelated/default window with this profile.
+                throw LaunchError.wrongProfile
             }
         }
-        try process.run()
-        guard let identity = ProcessIdentity.capture(pid: process.processIdentifier) else { throw LaunchError.exitedEarly }
-        sessions[account.id] = WindowSession(accountID: account.id, process: identity)
-        processes[account.id] = process
-        // A directly spawned app may register with macOS after Process.run().
-        // Wait until it is ready before bringing the new login window forward.
-        Task { @MainActor [weak self] in
-            for _ in 0..<100 {
-                guard self?.sessions[account.id]?.process == identity, identity.isCurrent else { return }
-                if let application = NSRunningApplication(processIdentifier: identity.pid), application.isFinishedLaunching {
-                    application.activate(options: [.activateAllWindows])
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(100))
-                guard !Task.isCancelled else { return }
-            }
-        }
+        guard identity.isCurrent, !sessions.values.contains(where: {
+            $0.accountID != id && $0.process == identity
+        }) else { throw LaunchError.exitedEarly }
+        sessions[id] = WindowSession(accountID: id, process: identity)
     }
 }
 
 enum LaunchError: LocalizedError {
-    case invalidApp, missingApp, exitedEarly
+    case invalidApp, missingApp, exitedEarly, wrongProfile
     var errorDescription: String? {
         switch self {
+        case .wrongProfile: L10n.string("error.app.profile")
         case .invalidApp: L10n.string("error.app.invalid")
         case .missingApp: L10n.string("error.app.missing")
         case .exitedEarly: L10n.string("error.app.start")
