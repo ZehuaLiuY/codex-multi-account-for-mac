@@ -30,7 +30,8 @@ for architecture in "${ARCHITECTURES[@]}"; do
 done
 
 BUILD_OPTIONS=(--disable-sandbox --cache-path "$PROJECT_ROOT/.build/cache"
-               --config-path "$PROJECT_ROOT/.build/config" --security-path "$PROJECT_ROOT/.build/security" -c release)
+               --config-path "$PROJECT_ROOT/.build/config" --security-path "$PROJECT_ROOT/.build/security" -c release
+               -Xswiftc -DPACKAGED_APP)
 mkdir -p "$PROJECT_ROOT/dist"
 BUILD_STAGING="$(mktemp -d "$PROJECT_ROOT/dist/.build-app.XXXXXX")"
 trap 'rm -rf "$BUILD_STAGING"' EXIT
@@ -52,6 +53,12 @@ cp "$PROJECT_ROOT/Resources/Info.plist" "$STAGED_APP/Contents/Info.plist"
 cp -R "$BIN_DIRECTORY/CodexAccounts_CodexAccounts.bundle" "$STAGED_APP/Contents/Resources/"
 if [ -f "$PROJECT_ROOT/Resources/AppIcon.icns" ]; then
     cp "$PROJECT_ROOT/Resources/AppIcon.icns" "$STAGED_APP/Contents/Resources/"
+fi
+# Remove linker debug-map paths before the final signature.
+strip -S "$STAGED_APP/Contents/MacOS/CodexAccounts"
+if LC_ALL=C grep -aFq -- "$PROJECT_ROOT/" "$STAGED_APP/Contents/MacOS/CodexAccounts"; then
+    printf 'Refusing to package an executable containing local build paths.\n' >&2
+    exit 1
 fi
 codesign --force --sign - "$STAGED_APP"
 codesign --verify --strict "$STAGED_APP"

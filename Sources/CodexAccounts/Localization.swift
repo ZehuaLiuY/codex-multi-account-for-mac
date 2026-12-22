@@ -14,7 +14,12 @@ enum L10n {
         // embedded in SwiftPM's generated Bundle.module accessor.
         if let url = Bundle.main.url(forResource: "CodexAccounts_CodexAccounts", withExtension: "bundle"),
            let bundle = Bundle(url: url) { return bundle }
+        #if PACKAGED_APP
+        // SwiftPM's fallback contains the absolute build directory.
+        return .main
+        #else
         return .module
+        #endif
     }()
 
     static func preferredLanguage(for preferences: [String]) -> String {

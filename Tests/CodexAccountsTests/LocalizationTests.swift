@@ -6,6 +6,9 @@ final class LocalizationTests: XCTestCase {
         let english = try table("en")
         let chinese = try table("zh-Hans")
         XCTAssertGreaterThan(english.count, 70)
+        for category in ProfileStorage.Category.allCases {
+            XCTAssertNotNil(english["storage.category." + category.rawValue])
+        }
         XCTAssertEqual(Set(english.keys), Set(chinese.keys))
         let arguments = try NSRegularExpression(pattern: "%([0-9]+\\$)?[@df]")
         for key in english.keys {

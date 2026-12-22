@@ -105,13 +105,25 @@
 "storage.unknown" = "无法读取";
 "storage.unlisted" = "未列出的账号空间";
 "storage.protected" = "受保护";
+"storage.total" = "合计 %@";
+"storage.details" = "占用明细";
+"storage.category.sessions" = "会话记录（含内嵌图片）";
+"storage.category.media" = "生成的图片和文件";
+"storage.category.databases" = "历史与状态数据库";
+"storage.category.logs" = "诊断日志";
+"storage.category.plugins" = "插件、缓存与临时文件";
+"storage.category.desktop" = "桌面客户端数据";
+"storage.category.helper" = "Computer Use 组件";
+"storage.category.updates" = "辅助程序更新副本";
+"storage.category.other" = "其他文件";
 "storage.updates" = "辅助程序更新目录 (.refresh-*) · %d 份 · %@";
 "storage.reveal" = "在访达中显示";
 "storage.trash" = "移入废纸篓";
 "storage.confirm" = "将整个账号目录移入废纸篓？";
-"storage.warning" = "%@（%@）\n该目录包含本地聊天记录、登录信息和设置。请先在访达中核对目录。";
-"storage.note" = "大小为估算值，APFS 副本可能共享磁盘空间。多份辅助程序更新目录会标记提醒，应用不会自动清理。";
+"storage.warning" = "%@（%@）\n此操作会移走整个账号目录，其中可能包含聊天记录、图片、登录信息和设置。请先在访达中核对。";
+"storage.note" = "按文件占用估算，APFS 副本可能共享空间。会话记录包含聊天内容和图片，启动器不会自动清理。";
 "storage.changed" = "未能移入废纸篓。请确认账号已从列表移除、目录没有变化且未被使用，然后刷新。";
 
 "helper.growth" = "检测到新增的 Computer Use 更新目录，点此在设置中检查存储空间。";
 "error.app.profile" = "无法确认新窗口对应的账号目录，请先检查桌面应用再重试。";
+"error.app.signature" = "无法验证 OpenAI 官方客户端的签名。请在设置中选择可信的官方应用。";

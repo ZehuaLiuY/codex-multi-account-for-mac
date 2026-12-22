@@ -15,6 +15,14 @@ final class AccountStoreTests: XCTestCase {
         if FileManager.default.fileExists(atPath: root.path) { try FileManager.default.removeItem(at: root) }
     }
 
+    func testUnsignedBundleWithMatchingIdentifierIsNotTrusted() async throws {
+        let fixture = try makeFixture()
+        XCTAssertNoThrow(try DesktopApp(url: fixture))
+        let trusted = await ClientSignature.accepts(bundle: fixture)
+        XCTAssertFalse(trusted)
+        XCTAssertFalse(ClientSignature.accepts(pid: getpid()))
+    }
+
     @MainActor
     func testAddingAccountLaunchesItsOwnProfileAndPersistsWindow() async throws {
         let app = try makeFixture()

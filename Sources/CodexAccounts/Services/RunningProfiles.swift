@@ -32,7 +32,8 @@ enum RunningProfiles {
             case .unknown:
                 complete = false
             case .profile(let id):
-                guard seen.insert(id).inserted, hasRealDirectories(id, paths: paths) else {
+                guard ClientSignature.accepts(pid: identity.pid),
+                      seen.insert(id).inserted, hasRealDirectories(id, paths: paths) else {
                     complete = false
                     continue
                 }

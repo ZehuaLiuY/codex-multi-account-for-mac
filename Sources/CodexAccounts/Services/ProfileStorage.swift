@@ -2,11 +2,36 @@ import Darwin
 import Foundation
 
 enum ProfileStorage {
+    enum Category: String, CaseIterable {
+        case sessions, media, databases, logs, plugins, desktop, helper, updates, other
+
+        // Only the first few components matter. Never open a transcript, database or credential.
+        static func classify(_ path: ArraySlice<String>) -> Self {
+            if path.first == "user-data" { return .desktop }
+            guard path.first == "codex", let name = path.dropFirst().first else { return .other }
+            switch name {
+            case "sessions", "archived_sessions": return .sessions
+            case "generated_images", "visualizations", "artifacts": return .media
+            case "computer-use":
+                if path.count > 3, path.dropFirst(2).first?.hasPrefix(".refresh-") == true { return .updates }
+                return .helper
+            case "log", "logs": return .logs
+            case "plugins", "cache", ".tmp", "tmp": return .plugins
+            case "sqlite": return .databases
+            default:
+                guard path.count == 2, [".sqlite", ".sqlite-shm", ".sqlite-wal", ".sqlite-journal"]
+                    .contains(where: { name.hasSuffix($0) }) else { return .other }
+                return name.hasPrefix("logs_") || name.hasPrefix("logs.") ? .logs : .databases
+            }
+        }
+    }
+
     struct Usage: Identifiable, Equatable {
         let id: UUID
         let bytes: Int64?
         let refreshes: Int?
-        let refreshBytes: Int64
+        let breakdown: [Category: Int64]
+        var refreshBytes: Int64 { breakdown[.updates, default: 0] }
         fileprivate let rootInode: ino_t?
         fileprivate let fingerprint: Int?
         var complete: Bool { fingerprint != nil }
@@ -63,7 +88,7 @@ enum ProfileStorage {
                 results.append(try await measure(paths, id))
             } catch is CancellationError { throw CancellationError() }
             catch {
-                results.append(Usage(id: id, bytes: nil, refreshes: nil, refreshBytes: 0, rootInode: nil, fingerprint: nil))
+                results.append(Usage(id: id, bytes: nil, refreshes: nil, breakdown: [:], rootInode: nil, fingerprint: nil))
             }
         }
         return results.sorted { ($0.bytes ?? -1) > ($1.bytes ?? -1) }
@@ -75,11 +100,11 @@ enum ProfileStorage {
         let home = try directory(paths.codexHome(id))
         let data = try directory(paths.userData(id))
         let refreshes = refreshCount(paths: paths, id: id)
-        var inRefresh = false
+        var linkedFiles = Set<ino_t>()
         var incomplete = false
         guard let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [],
                         errorHandler: { _, _ in incomplete = true; return true }) else { throw StorageError.unsafeDirectory }
-        var bytes: Int64 = 0, refreshBytes: Int64 = 0
+        var breakdown: [Category: Int64] = [:]
         var fingerprint = Hasher()
         fingerprint.combine(root.st_dev)
         fingerprint.combine(root.st_ctimespec.tv_sec)
@@ -97,23 +122,16 @@ enum ProfileStorage {
             fingerprint.combine(item.st_size)
             fingerprint.combine(item.st_ctimespec.tv_sec)
             fingerprint.combine(item.st_ctimespec.tv_nsec)
-            // FileManager can canonicalize /var to /private/var. Match the
-            // relative directory components rather than comparing absolute URLs.
-            if files.level <= 3 {
-                let relative = file.pathComponents.suffix(files.level)
-                inRefresh = files.level == 3 && relative.starts(with: ["codex", "computer-use"])
-                    && file.lastPathComponent.hasPrefix(".refresh-")
-                    && item.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
-            }
             guard item.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { continue }
-            bytes += item.st_size
-            if inRefresh {
-                refreshBytes += item.st_size
-            }
+            if item.st_nlink > 1 && !linkedFiles.insert(item.st_ino).inserted { continue }
+            // Match relative paths even if macOS canonicalizes /var to /private/var.
+            let category = Category.classify(file.pathComponents.suffix(files.level))
+            // st_blocks uses 512-byte units. APFS clones may still share data.
+            breakdown[category, default: 0] += item.st_blocks * 512
         }
         let complete = !incomplete && home != nil && data != nil && refreshes != nil
-        return Usage(id: id, bytes: incomplete ? nil : bytes, refreshes: refreshes,
-                     refreshBytes: refreshBytes, rootInode: root.st_ino, fingerprint: complete ? fingerprint.finalize() : nil)
+        return Usage(id: id, bytes: incomplete ? nil : breakdown.values.reduce(0, +), refreshes: refreshes,
+                     breakdown: incomplete ? [:] : breakdown, rootInode: root.st_ino, fingerprint: complete ? fingerprint.finalize() : nil)
     }
 
     // A CLI or a helper may still hold files even with the desktop closed.
@@ -125,7 +143,7 @@ enum ProfileStorage {
         defer { close(fd) }
         let scan = Process()
         scan.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        scan.arguments = ["-nP", "-t", "+w", "+D", folder.path]
+        scan.arguments = ["-nP", "-Fpf", "+w", "-V", "+D", folder.path]
         scan.environment = ["LC_ALL": "C"]
         let output = Pipe()
         scan.standardOutput = output
@@ -135,8 +153,17 @@ enum ProfileStorage {
             try scan.run()
             let data = try output.fileHandleForReading.readToEnd() ?? Data()
             scan.waitUntilExit()
-            let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
-            return scan.terminationStatus == 0 && lines.map(String.init) == [String(getpid())]
+            // macOS lsof 4.91 exits 1 if even one item under +D is idle. -V
+            // distinguishes those expected misses from actual scan errors.
+            guard scan.terminationReason == .exit else { return false }
+            let idle = "lsof: no file use located: "
+            var controls = Set(["p\(getpid())", "f\(fd)"])
+            var foundIdle = false
+            for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
+                if line.hasPrefix(idle), line.count > idle.count { foundIdle = true }
+                else if controls.remove(String(line)) == nil { return false }
+            }
+            return controls.isEmpty && (scan.terminationStatus == 0 || (scan.terminationStatus == 1 && foundIdle))
         } catch { return false }
     }
 
@@ -147,6 +174,8 @@ enum ProfileStorage {
         let id = snapshot.id
         guard snapshot.complete, canRetire(id), try await measure(paths, id) == snapshot,
               await unused(paths.profile(id)),
+              // A writer might finish and close its files while lsof is running.
+              try await measure(paths, id) == snapshot,
               canRetire(id), try profiles(paths) != nil, try directory(paths.profile(id))?.st_ino == snapshot.rootInode else {
             throw StorageError.unsafeDirectory
         }

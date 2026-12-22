@@ -14,10 +14,20 @@ final class DesktopIntegrationTests: XCTestCase {
         defer { try? fm.removeItem(at: root) }
         let idle = await ProfileStorage.noOtherUsers(root)
         XCTAssertTrue(idle)
+        // A populated but idle folder makes macOS lsof 4.91 return 1.
+        let desktop = root.appendingPathComponent("user-data")
+        try fm.createDirectory(at: desktop, withIntermediateDirectories: false)
+        try Data([42]).write(to: root.appendingPathComponent("sample"))
+        let populated = await ProfileStorage.noOtherUsers(root)
+        XCTAssertTrue(populated)
+        let handle = try FileHandle(forReadingFrom: root.appendingPathComponent("sample"))
+        let openHere = await ProfileStorage.noOtherUsers(root)
+        try handle.close()
+        XCTAssertFalse(openHere)
         let other = Process()
         other.executableURL = URL(fileURLWithPath: "/bin/sleep")
         other.arguments = ["15"]
-        other.currentDirectoryURL = root
+        other.currentDirectoryURL = desktop
         try other.run()
         defer { if other.isRunning { other.terminate() }; other.waitUntilExit() }
         let busy = await ProfileStorage.noOtherUsers(root)

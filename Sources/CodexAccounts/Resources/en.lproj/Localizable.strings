@@ -105,13 +105,25 @@
 "storage.unknown" = "Unavailable";
 "storage.unlisted" = "Unlisted account folder";
 "storage.protected" = "Protected";
+"storage.total" = "%@ total";
+"storage.details" = "Storage details";
+"storage.category.sessions" = "Chats and embedded images";
+"storage.category.media" = "Generated images and files";
+"storage.category.databases" = "History and state databases";
+"storage.category.logs" = "Diagnostic logs";
+"storage.category.plugins" = "Plugins, cache and temp files";
+"storage.category.desktop" = "Desktop app data";
+"storage.category.helper" = "Computer Use helper";
+"storage.category.updates" = "Helper update copies";
+"storage.category.other" = "Other files";
 "storage.updates" = "Helper update folders (.refresh-*) · %d · %@";
 "storage.reveal" = "Show in Finder";
 "storage.trash" = "Move to Trash";
 "storage.confirm" = "Move the entire account folder to the Trash?";
-"storage.warning" = "%@ (%@)\nThis includes local chats, sign-in data, and settings. Check the folder in Finder before continuing.";
-"storage.note" = "Sizes are estimates. APFS may share space between copies. Multiple helper update folders are flagged for review and never cleaned automatically.";
+"storage.warning" = "%@ (%@)\nThis moves the entire folder, which may include chats, images, sign-in data and settings. Check it in Finder first.";
+"storage.note" = "APFS copies may share space, so sizes are estimates. Chats can include embedded images. No files are removed automatically.";
 "storage.changed" = "Couldn’t move this folder to the Trash. Check that it’s unchanged, no longer listed, and not in use, then refresh.";
 
 "helper.growth" = "New Computer Use update files remain. Review storage in Settings.";
 "error.app.profile" = "Could not verify the new window’s account folder. Check the desktop app before trying again.";
+"error.app.signature" = "Cannot verify the official OpenAI desktop app signature. Select a trusted copy of the app in Settings.";
