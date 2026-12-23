@@ -35,6 +35,7 @@ final class ProfileStorageTests: XCTestCase {
         try fm.createSymbolicLink(at: helper.appendingPathComponent(".refresh-link"), withDestinationURL: paths.root)
         try fm.createDirectory(at: paths.root.appendingPathComponent("profiles/unmanaged"), withIntermediateDirectories: true)
         XCTAssertEqual(ProfileStorage.refreshCount(paths: paths, id: id), 2)
+        XCTAssertEqual(ProfileStorage.refreshDirectories(paths: paths, id: id), [".refresh-a", ".refresh-b"])
         let rows = try await ProfileStorage.scan(paths: paths)
         XCTAssertEqual(rows.map(\.id), [id])
         XCTAssertEqual(rows.first?.refreshes, 2)

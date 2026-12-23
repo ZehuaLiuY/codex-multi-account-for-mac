@@ -64,16 +64,20 @@ enum ProfileStorage {
 
     // Cheap enough for launch checks. A missing directory is normal before first use.
     static func refreshCount(paths: ManagedPaths, id: UUID) -> Int? {
+        refreshDirectories(paths: paths, id: id)?.count
+    }
+
+    static func refreshDirectories(paths: ManagedPaths, id: UUID) -> Set<String>? {
         do {
             let folder = helper(paths, id)
             guard try profiles(paths) != nil, try directory(paths.profile(id)) != nil,
-                  try directory(paths.codexHome(id)) != nil, try directory(folder) != nil else { return 0 }
+                  try directory(paths.codexHome(id)) != nil, try directory(folder) != nil else { return [] }
             let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-            return try names.filter { name in
+            return Set(try names.filter { name in
                 guard name.hasPrefix(".refresh-") else { return false }
                 let entry = try info(folder.appendingPathComponent(name, isDirectory: false))
                 return entry.map { $0.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) } ?? false
-            }.count
+            })
         } catch { return nil }
     }
 

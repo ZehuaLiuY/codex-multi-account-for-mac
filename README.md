@@ -52,9 +52,9 @@ open "dist/Codex Accounts.app"
 ```text
 dist/
 ├── Codex Accounts.app
-├── Codex-Accounts-0.2.1-macOS-universal.dmg
-├── Codex-Accounts-0.2.1-macOS-universal.zip
-└── Codex-Accounts-0.2.1-macOS-universal.sha256
+├── Codex-Accounts-1.1.0-macOS-universal.dmg
+├── Codex-Accounts-1.1.0-macOS-universal.zip
+└── Codex-Accounts-1.1.0-macOS-universal.sha256
 ```
 
 只为指定架构打包，或只构建 Universal App：
@@ -65,7 +65,7 @@ dist/
 ./scripts/build.sh --universal
 ```
 
-校验下载文件时，把 `.sha256` 与对应的 ZIP、DMG 放在同一目录，再运行 `shasum -a 256 -c Codex-Accounts-0.2.1-macOS-universal.sha256`。
+校验下载文件时，把 `.sha256` 与对应的 ZIP、DMG 放在同一目录，再运行 `shasum -a 256 -c Codex-Accounts-1.1.0-macOS-universal.sha256`。
 
 
 ## 本地数据
@@ -74,7 +74,7 @@ dist/
 
 从列表移除账号会保留本地目录，已打开的独立窗口继续运行。退出管理器也不会关闭账号窗口。更新管理器时保留原账号，不需要移除或重新添加。已有窗口继续沿用原启动方式，下次正常退出并重新打开该客户端时才会使用新的系统启动方式。
 
-在“设置 → 账号空间 → 管理…”可查看总占用和每个账号的占用明细，包括会话记录（含内嵌图片）、生成的文件、数据库、日志、插件与缓存、桌面数据和 Computer Use 更新副本。打开或刷新面板时只按文件元数据估算，不读取会话内容。APFS 副本可能共享空间。每次新启动后若持续检测到新增更新目录，账号行会显示提示。只有未列出、未在用且能完成检查的账号目录才允许在确认后整体移入废纸篓，其中可能包含登录状态和聊天记录。管理器不会主动清理任何账号或辅助程序。
+在“设置 → 账号空间 → 管理…”可查看总占用和每个账号的占用明细，包括会话记录（含内嵌图片）、生成的文件、数据库、日志、插件与缓存、桌面数据和 Computer Use 更新副本。打开或刷新面板时只按文件元数据估算，不读取会话内容。APFS 副本可能共享空间。通过管理器新启动客户端后，管理器会在运行期间定期检查更新目录名。连续两次看到同一个新增目录时，账号行会显示提示。目录清理后，提示会在后续检查时自动消失。只有未列出、未在用且能完成检查的账号目录才允许在确认后整体移入废纸篓，其中可能包含登录状态和聊天记录。管理器不会主动清理任何账号或辅助程序。
 
 ```sh
 ./scripts/test.sh

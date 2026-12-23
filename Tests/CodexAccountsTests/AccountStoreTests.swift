@@ -85,6 +85,86 @@ final class AccountStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testImmediateReopenRecordsPreviousExitExactlyOnce() async throws {
+        let app = try makeFixture()
+        try repository.save(StoredState(customAppPath: app.path))
+        let fixture = FixtureRunner()
+        defer { fixture.stop() }
+        let store = AccountStore(paths: repository.paths, launcher: AppLauncher(opener: fixture.open))
+        let account = Account(name: "Fast reopen")
+        XCTAssertTrue(store.save(account))
+        try await waitForLaunch(store)
+        fixture.stop()
+        // Reopen before the three-second monitor has observed the first exit.
+        XCTAssertTrue(store.runningIDs.contains(account.id))
+        XCTAssertTrue(store.open(account))
+        try await waitForLaunch(store)
+        store.reconcileWindows()
+        XCTAssertTrue(store.open(account))
+        XCTAssertEqual(fixture.children.count, 2)
+        let state = try repository.load()
+        XCTAssertEqual(state.activities.reversed().map(\.message),
+                       ["activity.added", "activity.opened", "activity.closed", "activity.opened"])
+        let reopened = try XCTUnwrap(fixture.children.last)
+        XCTAssertEqual(state.sessions.map(\.process.pid), [reopened.processIdentifier])
+    }
+
+    @MainActor
+    func testRefreshWarningTracksLateReplacementsAndClearsAfterCleanup() async throws {
+        let app = try makeFixture()
+        let account = Account(name: "Updates")
+        let paths = repository.paths
+        try paths.prepare(account.id)
+        let helper = paths.codexHome(account.id).appendingPathComponent("computer-use")
+        let old = helper.appendingPathComponent(".refresh-old")
+        let transient = helper.appendingPathComponent(".refresh-transient")
+        let replacement = helper.appendingPathComponent(".refresh-new")
+        let fm = FileManager.default
+        try fm.createDirectory(at: old, withIntermediateDirectories: true)
+        try repository.save(StoredState(accounts: [account], customAppPath: app.path))
+        let fixture = FixtureRunner()
+        defer { fixture.stop() }
+        let store = AccountStore(paths: paths, launcher: AppLauncher(opener: fixture.open))
+        XCTAssertTrue(store.open(account))
+        try await waitForLaunch(store)
+        let start = ContinuousClock.now
+        let state = try Data(contentsOf: paths.stateFile)
+        store.reconcileWindows(now: start + .seconds(26))
+        XCTAssertTrue(store.refreshWarnings.isEmpty)
+        // The count stays at one, but the directory changes after the initial checks.
+        try fm.moveItem(at: old, to: transient)
+        store.reconcileWindows(now: start + .seconds(90))
+        try fm.moveItem(at: transient, to: replacement)
+        store.reconcileWindows(now: start + .seconds(101))
+        XCTAssertTrue(store.refreshWarnings.isEmpty)
+        store.reconcileWindows(now: start + .seconds(105))
+        XCTAssertTrue(store.refreshWarnings.isEmpty)
+        store.reconcileWindows(now: start + .seconds(112))
+        XCTAssertEqual(store.refreshWarnings, [account.id])
+        try fm.removeItem(at: replacement)
+        store.reconcileWindows(now: start + .seconds(123))
+        XCTAssertTrue(store.refreshWarnings.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: paths.stateFile), state)
+
+        try fm.createDirectory(at: replacement, withIntermediateDirectories: false)
+        store.reconcileWindows(now: start + .seconds(184))
+        store.reconcileWindows(now: start + .seconds(195))
+        XCTAssertEqual(store.refreshWarnings, [account.id])
+        fixture.stop()
+        store.reconcileWindows(now: start + .seconds(196))
+        XCTAssertTrue(store.refreshWarnings.isEmpty)
+    }
+
+    @MainActor
+    private func waitForLaunch(_ store: AccountStore) async throws {
+        for _ in 0..<100 where !store.launchingIDs.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(store.launchingIDs.isEmpty)
+        XCTAssertNil(store.errorMessage)
+    }
+
+    @MainActor
     func testAsynchronousLaunchFailureKeepsAccountAndProfile() async throws {
         let app = try makeFixture()
         try repository.save(StoredState(customAppPath: app.path))

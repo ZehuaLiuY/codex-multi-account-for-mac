@@ -62,16 +62,24 @@ final class DesktopIntegrationTests: XCTestCase {
             paths.codexHome(id).appendingPathComponent("computer-use/Codex Computer Use.app")
         }
         func closeTestWindows() async {
+            var closing = Set(launcher.currentSessions.map(\.process.pid))
             for session in RunningProfiles.discover(paths: paths).sessions {
                 guard profiles.contains(where: { $0.id == session.accountID }),
                       !existing.contains(session.process.pid), session.process.isCurrent,
                       let app = NSRunningApplication(processIdentifier: session.process.pid) else { continue }
+                closing.insert(session.process.pid)
                 _ = app.terminate()
             }
             for _ in 0..<100 {
-                if launcher.currentSessions.isEmpty && RunningProfiles.discover(paths: paths).sessions.isEmpty { break }
+                // AppKit's application list can lag behind process termination.
+                // Wait for the same list used by the final cleanup assertion.
+                let registered = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
+                if closing.isDisjoint(with: registered.map(\.processIdentifier)),
+                   launcher.currentSessions.isEmpty,
+                   RunningProfiles.discover(paths: paths).sessions.isEmpty { return }
                 try? await Task.sleep(for: .milliseconds(150))
             }
+            XCTFail("Timed out waiting for test clients to exit and unregister")
         }
 
         do {

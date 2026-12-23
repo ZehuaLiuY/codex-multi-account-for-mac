@@ -29,7 +29,12 @@ final class AccountStore: ObservableObject {
     private let repository: AccountRepository
     private let launcher: AppLauncher
     @Published private(set) var refreshWarnings = Set<UUID>()
-    private var refreshChecks: [UUID: Task<Void, Never>] = [:]
+    private struct RefreshCheck {
+        var baseline: Set<String>?
+        var previous = Set<String>()
+        var next = ContinuousClock.now + .seconds(25)
+    }
+    private var refreshChecks: [UUID: RefreshCheck] = [:]
     private var customAppPath: String?
     private var toastTask: Task<Void, Never>?
     private var monitorTask: Task<Void, Never>?
@@ -74,7 +79,6 @@ final class AccountStore: ObservableObject {
     deinit {
         monitorTask?.cancel()
         toastTask?.cancel()
-        for task in refreshChecks.values { task.cancel() }
     }
 
     var visibleAccounts: [Account] {
@@ -168,8 +172,13 @@ final class AccountStore: ObservableObject {
         }
         guard !launchingIDs.contains(id) else { return true }
         if !launcher.isRunning(id) {
-            // A client update may have relaunched a window with a new PID.
-            launcher.restore(RunningProfiles.discover(paths: paths).sessions.filter { $0.accountID == id })
+            if runningIDs.contains(id) {
+                // Reconcile the previous exit before a fast reopen replaces its PID.
+                reconcileWindows()
+            } else {
+                // A client update may have relaunched a window with a new PID.
+                launcher.restore(RunningProfiles.discover(paths: paths).sessions.filter { $0.accountID == id })
+            }
         }
         if launcher.isRunning(id) {
             runningIDs.insert(id)
@@ -182,7 +191,7 @@ final class AccountStore: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             defer { self.launchingIDs.remove(id) }
-            let before = ProfileStorage.refreshCount(paths: self.paths, id: id)
+            let before = ProfileStorage.refreshDirectories(paths: self.paths, id: id)
             do {
                 try await self.launcher.launch(account: account, app: app, paths: self.paths)
                 self.runningIDs.insert(id)
@@ -193,7 +202,7 @@ final class AccountStore: ObservableObject {
                 self.record(name, .opened)
                 self.persistReportingError()
                 self.notify(L10n.format("toast.opened", name))
-                if let before { self.checkRefreshAfterLaunch(id: id, baseline: before) }
+                self.refreshChecks[id] = RefreshCheck(baseline: before)
             } catch {
                 self.errorMessage = newAccount
                     ? L10n.format("error.account.login", account.name, error.localizedDescription)
@@ -203,21 +212,24 @@ final class AccountStore: ObservableObject {
         return true
     }
 
-    // Count directory names only. Do not touch helper bundles or their rollback copies.
-    private func checkRefreshAfterLaunch(id: UUID, baseline: Int) {
-        refreshChecks[id]?.cancel()
-        refreshWarnings.remove(id)
-        refreshChecks[id] = Task { [weak self] in
-            do {
-                try await Task.sleep(for: .seconds(25))
-                guard let self, self.launcher.isRunning(id),
-                      let first = ProfileStorage.refreshCount(paths: self.paths, id: id), first > baseline else { return }
-                try await Task.sleep(for: .seconds(10))
-                guard self.launcher.isRunning(id),
-                      let second = ProfileStorage.refreshCount(paths: self.paths, id: id), second > baseline else { return }
-                self.refreshWarnings.insert(id)
-            } catch { return }
+    // Use the existing process monitor. Only inspect names, never the helper bundles.
+    private func checkRefresh(_ id: UUID, now: ContinuousClock.Instant) {
+        guard var check = refreshChecks[id], now >= check.next else { return }
+        check.next = now + .seconds(60)
+        defer { refreshChecks[id] = check }
+        // An unreadable directory is not evidence of cleanup.
+        guard let names = ProfileStorage.refreshDirectories(paths: paths, id: id) else { return }
+        let baseline = check.baseline ?? names
+        check.baseline = baseline.intersection(names)
+        let added = names.subtracting(baseline)
+        let warning = !added.isDisjoint(with: check.previous)
+        if warning != refreshWarnings.contains(id) {
+            if warning { refreshWarnings.insert(id) }
+            else { refreshWarnings.remove(id) }
         }
+        // Confirm new candidates promptly and notice cleanup while a warning is visible.
+        if !added.isEmpty { check.next = now + .seconds(10) }
+        check.previous = added
     }
 
     func canRetireProfile(_ id: UUID) -> Bool {
@@ -278,15 +290,16 @@ final class AccountStore: ObservableObject {
 
     // One exit path for both newly launched and restored processes. Launch
     // Services doesn't expose a child exit code. Never record an exit twice.
-    func reconcileWindows() {
+    func reconcileWindows(now: ContinuousClock.Instant = .now) {
         var current = Set(launcher.currentSessions.map(\.accountID))
         if !runningIDs.isSubset(of: current) {
             launcher.restore(RunningProfiles.discover(paths: paths).sessions)
             current = Set(launcher.currentSessions.map(\.accountID))
         }
+        for id in current { checkRefresh(id, now: now) }
         guard current != runningIDs else { return }
         for id in runningIDs.subtracting(current) {
-            refreshChecks.removeValue(forKey: id)?.cancel()
+            refreshChecks.removeValue(forKey: id)
             refreshWarnings.remove(id)
             if let account = accounts.first(where: { $0.id == id }) {
                 record(account.name, .closed, symbol: "xmark")
